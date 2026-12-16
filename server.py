@@ -2,7 +2,7 @@ import socket  # loob TCP-sokli
 import threading  # mitu klienti korraga
 from pathlib import Path  # failisüsteemide teede funtionaalsus
 
-HOST = "0.0.0.0"
+HOST = "127.0.0.1"
 PORT = 8080
 
 MAX_HEADER_BYTES = 8192
@@ -24,51 +24,174 @@ def read_headers(conn):
         if marker != -1:  # Kui leiti päise lõpp
             header_end = marker + 4  # Päise lõpu algus + 4 baiti (lõpu pikkus)
             if header_end > MAX_HEADER_BYTES:
-                return None  # Kui päis on liige suur
+                send_error(conn, 400)  # Kui päis on liiga suur
+                return None
             header_bytes = data[:header_end]  # Need on päise andmed
             initial_body_bytes = data[header_end:]  # Pärast päise lõppu on body andmed
             return header_bytes, initial_body_bytes  # Tagastame päise andmed ja body andmed kui neid on
         if len(data) > MAX_HEADER_BYTES:
-            return None  # Kui päis on liiga suur
+            send_error(conn, 400)  # Kui päis on liiga suur
+            return None
 
 
 def parse_request(header_bytes):
-    """Tagasta päringumeetod, sihtmärk, versioon ja päised."""
+    """Tagasta päringumeetod, siht, versioon ja päised."""
     text = header_bytes.decode("ascii")  # Muundame päise andmed ASCII-sse
     lines = text.split("\r\n")  # Murrame päise teksti ridadeks
     request_line = lines[0]  # Esimene rida on alati päringurida
-    parts = request_line.split()  # Murrame rea meetodiks, sihtmärgiks ja versiooniks
+    parts = request_line.split()  # Murrame rea meetodiks, sihiks ja versiooniks
     if len(parts) != 3:
         return None
-    method, target, version = parts
-    # TODO: Parse the request line and headers.
-    # TODO: Check the HTTP version and required Host header.
-    pass
+    method, target, version = parts  # Päringurida
+
+    headers = {}  # Loome päiste ridade sõnastiku
+    for line in lines[1:]:  # Read v.a. esimene
+        if not line:  # Tühi rida -> päise lõpp
+            break
+        if ":" not in line:  # Kui koolon puudub
+            return None
+        name, value = line.split(":", 1)  # Murrab rea osadeks kooloni juures
+        headers[name.strip().lower()] = value.strip()  # Lisame sõnastikku (eemaldame ebavajaliku)
+
+    if version != "HTTP/1.1":  # Versioon peab olema HTTP/1.1
+        return None
+    if not headers.get("host"):  # Kontrollime, et host on olemas
+        return None
+
+    return method, target, version, headers
 
 
 def read_body(conn, initial_body_bytes, headers):
-    """Loe ja tagasta päringu keha."""
-    # TODO: For POST, validate Content-Length.
-    # TODO: Enforce MAX_BODY_BYTES.
-    # TODO: Handle a body that started arriving with the headers.
-    pass
+    """Loe ja tagasta päringu keha (POST-funktsiooni korral)."""
+    content_length = headers.get("content-length") # Võtame content_length väärtuse
+    
+    if content_length is None or not content_length.isdigit():  # Kui väärtust pole või kui pole positiivne täisarv
+        send_error(conn, 400)
+        return None
+    content_length = int(content_length)
+    if content_length > MAX_BODY_BYTES:  # Kontroll, et pikkus ei ületaks 1 MiB piiri
+        send_error(conn, 413)  # 413: content too large
+        return None
+
+    body = initial_body_bytes  # Talletame juba saabunud keha baidid muutujas
+
+    if len(body) >= content_length:  # Kui saabunud baite on piisavalt,
+        return body[:content_length]  # tagastame lubatud arvu baite.
+
+    while len(body) < content_length:  # Kui pole veel piisavalt baite
+        chunk = conn.recv(content_length - len(body))  # Loeme soklist puuduoleva arvu baite
+
+        if not chunk:
+            return None  # Ühendus katkes enne, kui kogu keha saabus
+
+        body += chunk  # Lisame baidid kehale
+
+    return body, error_status
 
 
-def handle_request(conn, request):
+def handle_request(conn, request, initial_body_bytes):
     """Töötle päringut, saada vastus."""
-    # TODO: Add request handling.
-    pass
+    method, target, version, headers = request
 
+    # Tükeldatud päringukeha pole toetatud.
+    if "transfer-encoding" in headers:
+        send_error(conn, 501)
+        return
 
-def send_error(conn, status_code):
-    """Saada HTTP veakood."""
-    # TODO: Format and send the response.
-    pass
+    # GET-päringu vastuse saadab handle_get().
+    if method == "GET":
+        handle_get(conn, target)
+        return
+
+    # POST on lubatud ainult /form aadressile.
+    if method == "POST":
+        if target != "/form":
+            send_error(conn, 405)
+            return
+    else:
+        # Kõik muud meetodid pole toetatud.
+        send_error(conn, 501)
+        return
+
+    # Loe POST-päringu keha. See võib osaliselt olla juba päistega saabunud.
+    body = read_body(conn, initial_body_bytes, headers)
+    if body is None:
+        return
+
+    # Leia vormi "nimi" väli.
+    name_bytes = None  # Nimebaidid olgu esialgu tühjad
+    for field in body.split(b"&"):  # Jagame keha "&" juures (nt b"nimi=Kati&vanus=20")
+        key, separator, value = field.partition(b"=")  # Jagame võtmeks, võrdusmärgiks ja väärtuseks
+        if key == b"nimi":
+            name_bytes = value if separator else b""  # Kui on võrdudmärk, salvestame nime väärtuse
+            break
+
+    name = None
+
+    if name_bytes is not None:  # Ainult siis, kui name_bytes leiti
+        # Dekodeeri vormiväärtus: + tähendab tühikut ja %HH baidi väärtust.
+        decoded_bytes = bytearray()
+        i = 0
+
+        while i < len(name_bytes):
+            if name_bytes[i] == ord("+"):
+                decoded_bytes.append(ord(" "))
+                i += 1
+            elif name_bytes[i] == ord("%"):
+                if i + 2 >= len(name_bytes):
+                    send_error(conn, 400)
+                    return
+
+                try:
+                    decoded_bytes.append(int(name_bytes[i + 1:i + 3], 16))
+                except ValueError:
+                    send_error(conn, 400)
+                    return
+
+                i += 3
+            else:
+                decoded_bytes.append(name_bytes[i])
+                i += 1
+
+        # Vormiväärtus peab olema kehtiv UTF-8.
+        try:
+            name = decoded_bytes.decode("utf-8")  # Dekodeerime tavaliseks sõneks
+        except UnicodeDecodeError:
+            send_error(conn, 400)
+            return
+
+    # Puuduva või tühja nime korral kuva nõutud teade.
+    if not name:
+        name = "Nimi puudub"
+
+    # Eemalda HTML-i erimärgid, et kasutaja tekst ei muutuks HTML-koodiks.
+    safe_name = (
+        name.replace("&", "&amp;")
+        .replace("<", "&lt;")
+        .replace(">", "&gt;")
+        .replace('"', "&quot;")
+        .replace("'", "&#x27;")
+    )
+
+    # Vormistame vastuse keha ja päise, saadame vastuse baitidena.
+    response_body = (
+        f"<!doctype html><html><body><p>{safe_name}</p></body></html>"
+    ).encode("utf-8")
+
+    response_headers = (
+        b"HTTP/1.1 200 OK\r\n"
+        b"Content-Type: text/html; charset=utf-8\r\n"
+        + f"Content-Length: {len(response_body)}\r\n".encode("ascii")
+        + b"Connection: close\r\n"
+        + b"\r\n"
+    )
+
+    conn.sendall(response_headers + response_body)
 
 
 def handle_client(conn, address):
     """Tegele kliendiühendusega."""
-    try:
+    try:  # if parse_request() = None?
         # TODO: Read and parse the request, then handle it.
         pass
     finally:
