@@ -1,5 +1,4 @@
 import socket  # loob TCP-sokli
-import threading  # mitu klienti korraga
 from pathlib import Path  # failisüsteemide teede funtionaalsus
 
 HOST = "127.0.0.1"
@@ -8,6 +7,31 @@ PORT = 8080
 MAX_HEADER_BYTES = 8192
 MAX_BODY_BYTES = 1 * 1024 * 1024
 WEB_ROOT = Path(__file__).parent.resolve()
+
+
+def send_error(conn, status):
+    """Saada veakoodid + põhjused."""
+    reasons = {
+        400: "Bad Request",
+        403: "Forbidden",
+        404: "Not Found",
+        405: "Method Not Allowed",
+        413: "Payload Too Large",
+        501: "Not Implemented"
+    }
+    reason = reasons[status]  # Võtame põhjuse vastavalt veakoodile
+    body = f"{status} {reason}\n".encode("utf-8")  # Vormistame utf-8-s keha
+
+    # Paneme paika päise read
+    headers = (
+        f"HTTP/1.1 {status} {reason}\r\n"
+        "Content-Type: text/plain; charset=utf-8\r\n"
+        f"Content-Length: {len(body)}\r\n"  # Arvutame keha baitide põhjal
+        "Connection: close\r\n"
+        "\r\n"
+    ).encode("ascii")  # Kodeerime ASCII-s
+
+    conn.sendall(headers + body)
 
 
 def read_headers(conn):
@@ -86,7 +110,7 @@ def read_body(conn, initial_body_bytes, headers):
 
         body += chunk  # Lisame baidid kehale
 
-    return body, error_status
+    return body
 
 
 def handle_request(conn, request, initial_body_bytes):
@@ -189,11 +213,31 @@ def handle_request(conn, request, initial_body_bytes):
     conn.sendall(response_headers + response_body)
 
 
-def handle_client(conn, address):
+def handle_client(conn, address):  # Address jääb hetkel kasutamata, selle anname serve() funktsioonile
     """Tegele kliendiühendusega."""
-    try:  # if parse_request() = None?
-        # TODO: Read and parse the request, then handle it.
+    try:
+        conn.settimeout(10)  # Seame soklile 10-sek ajapiirangu
+        result = read_headers(conn)  # Loeme päiseid ühendusest (päringu lugemine)
+        if result is None:  # Kui päiseid ei tule
+            return
+        header_bytes, initial_body_bytes = result  # Pakime baidid lahti
+
+        # Proovime päringut parse'ida
+        try:
+            request = parse_request(header_bytes)
+        except UnicodeDecodeError:  # Vigane ASCII-kodeering
+            request = None
+        if request is None:
+            send_error(conn, 400)
+            return
+
+        handle_request(conn, request, initial_body_bytes)  # Töötleme päringut
+
+    # Et aegunud või katkine ühendus ei lõpetaks serveri tööd
+    except (socket.timeout, OSError):
         pass
+
+    # Lõpuks sulgeme ühenduse
     finally:
         conn.close()
 
