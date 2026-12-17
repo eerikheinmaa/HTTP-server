@@ -205,9 +205,29 @@ def handle_request(conn, request, initial_body_bytes):
     )
 
     # Vormistame vastuse keha ja päise, saadame vastuse baitidena.
-    response_body = (
-        f"<!doctype html><html><body><p>{safe_name}</p></body></html>"
-    ).encode("utf-8")
+    response_body = f"""<!doctype html>
+<html lang="et">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <link rel="stylesheet" href="/style.css">
+    <title>Vormi vastus</title>
+</head>
+<body>
+    <main>
+        <section>
+            <h1>Vormi vastus</h1>
+            <p>{safe_name}</p>
+        </section>
+
+        <section>
+            <h2>Jätka</h2>
+            <p><a href="/form.html">Tagasi nimevormi juurde</a></p>
+            <p><a href="/">Tagasi avalehele</a></p>
+        </section>
+    </main>
+</body>
+</html>""".encode("utf-8")
 
     response_headers = (
         b"HTTP/1.1 200 OK\r\n"
