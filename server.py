@@ -1,12 +1,13 @@
 import socket  # loob TCP-sokli
+import sys  # käsurea argumentide lugemine
 from pathlib import Path  # failisüsteemide teede funtionaalsus
 
 HOST = "127.0.0.1"
 PORT = 8080
 
-MAX_HEADER_BYTES = 8192
-MAX_BODY_BYTES = 1 * 1024 * 1024
-WEB_ROOT = Path(__file__).parent.resolve()
+MAX_HEADER_BYTES = 8192  # 8 KiB
+MAX_BODY_BYTES = 1024 * 1024  # 1 kibibait e 1 MiB
+WEB_ROOT = Path(__file__).parent.resolve()  # WEB_ROOT on Path-objekt, .resolve() leiab õige tee
 
 
 def send_error(conn, status):
@@ -89,10 +90,16 @@ def read_body(conn, initial_body_bytes, headers):
     """Loe ja tagasta päringu keha (POST-funktsiooni korral)."""
     content_length = headers.get("content-length") # Võtame content_length väärtuse
     
-    if content_length is None or not content_length.isdigit():  # Kui väärtust pole või kui pole positiivne täisarv
+    if content_length is None or not content_length.isdigit():  # Kui väärtust pole või kui pole mittenegatiivne täisarv
         send_error(conn, 400)
         return None
-    content_length = int(content_length)
+
+    normalized_length = content_length.lstrip("0") or "0"  # Normaliseerime väärtuse
+    if len(normalized_length) > len(str(MAX_BODY_BYTES)):  # Kontroll, et content_length liiga pikk poleks
+        send_error(conn, 413)
+        return None
+
+    content_length = int(normalized_length)
     if content_length > MAX_BODY_BYTES:  # Kontroll, et pikkus ei ületaks 1 MiB piiri
         send_error(conn, 413)  # 413: content too large
         return None
@@ -248,9 +255,9 @@ def serve(host=HOST, port=PORT):
     server_socket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)  # AF_INET - IPv4 aadressid, SOCK_STREAM - TCP-ühendus
 
     try:
+        server_socket.bind((host, port))  # Paneme sokli kuulama. Try-tsükli sees juhuks, kui siin tekib viga
+        server_socket.listen()
         while True:
-            server_socket.bind((host, port))  # Paneme sokli kuulama. Try-tsükli sees juhuks, kui siin tekib viga
-            server_socket.listen()
             conn, address = server_socket.accept()  # Võtame ühenduse vastu, anname üle handle_client() funktsioonile
             handle_client(conn, address)
     finally:
@@ -259,30 +266,69 @@ def serve(host=HOST, port=PORT):
 
 def get_file_path(target):
     """Map a GET request target to a path inside WEB_ROOT."""
-    # TODO: Remove the query string from target.
-    # TODO: Map "/" to "/index.html".
-    # TODO: Build and resolve the requested path.
-    # TODO: Check that the resolved path stays inside WEB_ROOT.
-    pass
+    path_part = target.split("?", 1)[0]  # Eemaldame päringusõne (?-järgne)
+    relative_path = path_part.lstrip("/") or "index.html"  # Eemaldame tee algusest "/". Kui midagi järel pole, kasutame index.html
+    candidate = (WEB_ROOT / relative_path).resolve()  # Koostame faili asukoha, resolve() lahendab ka sümboolsed lingid
+
+    try:  # Kontroll, kas lahendatud tee jääb WEB_ROOT sisse
+        candidate.relative_to(WEB_ROOT)
+    except ValueError:
+        return None
+
+    return candidate  # Tagastame failitee
 
 
 def read_static_file(path):
     """Return file bytes and a Content-Type, or indicate an error."""
-    # TODO: Check that the path exists and is a regular file.
-    # TODO: Read the file as bytes.
-    # TODO: Determine Content-Type for HTML, CSS, PNG, and JPEG.
-    # TODO: Use application/octet-stream for other files.
-    pass
+    if not path.is_file():  # Kontroll, kas path on fail
+        return None
+    body = path.read_bytes()  # Loeme faili baitidena
+
+    # Määrame faililaiendite sisutüübid
+    content_types = {
+        ".html": "text/html; charset=utf-8",
+        ".css": "text/css; charset=utf-8",
+        ".png": "image/png",
+        ".jpg": "image/jpeg",
+        ".jpeg": "image/jpeg",
+    }
+
+    # Haarame õige sisutüübi. Kui ei leia sõnastikust, kasutame varuvarianti
+    content_type = content_types.get(
+        path.suffix.lower(), "application/octet-stream"
+    )
+    return body, content_type
 
 
 def handle_get(conn, target):
     """Serve the requested file or send an appropriate error response."""
-    # TODO: Use get_file_path() and read_static_file().
-    # TODO: Send 403 for paths outside WEB_ROOT.
-    # TODO: Send 404 when the file is missing or not a regular file.
-    # TODO: Send the file bytes with the selected Content-Type.
-    pass
+    path = get_file_path(target)  # Leiame failitee sihtobjektile
+    if path is None:  # Kui tee on juurkataloogist väljas
+        send_error(conn, 403)
+        return
+
+    result = read_static_file(path)  # Haarame tulemuse vastavalt teele
+    if result is None:  # Kui vastet ei leitud
+        send_error(conn, 404)
+        return
+
+    body, content_type = result  # Pakime lahti keha ja sisutüübi järgi
+    
+    # Koostame eduka vastuse päised
+    response_headers = (
+        f"HTTP/1.1 200 OK\r\n"
+        f"Content-Type: {content_type}\r\n"
+        f"Content-Length: {len(body)}\r\n"
+        "Connection: close\r\n\r\n"
+    ).encode("ascii")
+    
+    conn.sendall(response_headers + body)  # Saadame vastuse
 
 
 if __name__ == "__main__":
-    serve()
+    if len(sys.argv) != 3:  # Kontroll, kas kasutaja andis pordi ja veebifailide juurkataloogi andmed (igaks juhuks, kui serveri käivitaja bea teeb)
+        print("Kasutus: python3 server.py PORT WEB_ROOT")
+        sys.exit(1)
+    port = int(sys.argv[1])  # Teine argument = serveri port
+    WEB_ROOT = Path(sys.argv[2]).resolve()  # Kolmas argument = juukataloog
+    serve(port=port)
