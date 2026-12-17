@@ -244,12 +244,17 @@ def handle_client(conn, address):  # Address jääb hetkel kasutamata, selle ann
 
 def serve(host=HOST, port=PORT):
     """Loo kuulav sokkel ja ühendused klientidega."""
-    # Loome sokli, paneme kuulama.
-    server_socket = socket.socket()
-    server_socket.bind((host, port))
-    server_socket.listen()
-    # TODO: Accept connections and dispatch handle_client.
-    pass
+    # Loome sokli
+    server_socket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)  # AF_INET - IPv4 aadressid, SOCK_STREAM - TCP-ühendus
+
+    try:
+        while True:
+            server_socket.bind((host, port))  # Paneme sokli kuulama. Try-tsükli sees juhuks, kui siin tekib viga
+            server_socket.listen()
+            conn, address = server_socket.accept()  # Võtame ühenduse vastu, anname üle handle_client() funktsioonile
+            handle_client(conn, address)
+    finally:
+        server_socket.close()
 
 
 def get_file_path(target):
